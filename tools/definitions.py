@@ -9,34 +9,41 @@ SEARCH_CATALOG = types.FunctionDeclaration(
     description=(
         "Search the merchant's product catalog. Call this when the user asks about products, "
         "wants to find something, or says 'show me X'. Returns a list of matching products "
-        "with IDs, names, descriptions, and prices in minor units (cents)."
+        "with IDs, titles, descriptions, and prices."
     ),
     parameters=Schema(
         type=Type.OBJECT,
         properties={
-            "query": Schema(type=Type.STRING, description="Free-text search term matched against product name and description"),
-            "filters": Schema(
+            "catalog": Schema(
                 type=Type.OBJECT,
+                description="Catalog search parameters",
                 properties={
-                    "categories": Schema(type=Type.ARRAY, items=Schema(type=Type.STRING), description="Filter by category names"),
-                    "price": Schema(
+                    "query": Schema(type=Type.STRING, description="Free-text search term matched against product name and description"),
+                    "filters": Schema(
                         type=Type.OBJECT,
                         properties={
-                            "min": Schema(type=Type.INTEGER, description="Minimum price in minor units (cents). $10.00 = 1000"),
-                            "max": Schema(type=Type.INTEGER, description="Maximum price in minor units (cents). $150.00 = 15000"),
+                            "categories": Schema(type=Type.ARRAY, items=Schema(type=Type.STRING), description="Filter by category names"),
+                            "price": Schema(
+                                type=Type.OBJECT,
+                                properties={
+                                    "min": Schema(type=Type.INTEGER, description="Minimum price in minor units (cents). $10.00 = 1000"),
+                                    "max": Schema(type=Type.INTEGER, description="Maximum price in minor units (cents). $150.00 = 15000"),
+                                },
+                            ),
+                        },
+                    ),
+                    "pagination": Schema(
+                        type=Type.OBJECT,
+                        properties={
+                            "limit": Schema(type=Type.INTEGER, description="Number of results to return (default 10)"),
+                            "cursor": Schema(type=Type.STRING, description="Cursor from previous response for next page"),
                         },
                     ),
                 },
-            ),
-            "pagination": Schema(
-                type=Type.OBJECT,
-                properties={
-                    "limit": Schema(type=Type.INTEGER, description="Number of results to return (default 10)"),
-                    "cursor": Schema(type=Type.STRING, description="Cursor from previous response for next page"),
-                },
+                required=["query"],
             ),
         },
-        required=["query"],
+        required=["catalog"],
     ),
 )
 
@@ -49,17 +56,26 @@ CREATE_CART = types.FunctionDeclaration(
     parameters=Schema(
         type=Type.OBJECT,
         properties={
-            "line_items": Schema(
-                type=Type.ARRAY,
-                items=Schema(
-                    type=Type.OBJECT,
-                    properties={
-                        "product_id": Schema(type=Type.STRING, description="Product ID from search_catalog"),
-                        "quantity": Schema(type=Type.INTEGER, description="Number of units"),
-                    },
-                    required=["product_id", "quantity"],
-                ),
-                description="Optional initial items to add to the cart",
+            "cart": Schema(
+                type=Type.OBJECT,
+                properties={
+                    "line_items": Schema(
+                        type=Type.ARRAY,
+                        items=Schema(
+                            type=Type.OBJECT,
+                            properties={
+                                "item": Schema(
+                                    type=Type.OBJECT,
+                                    properties={"id": Schema(type=Type.STRING, description="Product/variant ID from search_catalog")},
+                                    required=["id"],
+                                ),
+                                "quantity": Schema(type=Type.INTEGER, description="Number of units"),
+                            },
+                            required=["item", "quantity"],
+                        ),
+                        description="Optional initial items to add to the cart",
+                    ),
+                },
             ),
         },
     ),
@@ -85,21 +101,43 @@ UPDATE_CART = types.FunctionDeclaration(
         type=Type.OBJECT,
         properties={
             "id": Schema(type=Type.STRING, description="Cart ID returned by create_cart"),
-            "line_items": Schema(
-                type=Type.ARRAY,
-                items=Schema(
-                    type=Type.OBJECT,
-                    properties={
-                        "product_id": Schema(type=Type.STRING, description="Product ID to update"),
-                        "quantity": Schema(type=Type.INTEGER, description="New quantity (0 to remove)"),
-                    },
-                    required=["product_id", "quantity"],
-                ),
-                description="Items to update",
+            "cart": Schema(
+                type=Type.OBJECT,
+                properties={
+                    "line_items": Schema(
+                        type=Type.ARRAY,
+                        items=Schema(
+                            type=Type.OBJECT,
+                            properties={
+                                "item": Schema(
+                                    type=Type.OBJECT,
+                                    properties={"id": Schema(type=Type.STRING, description="Product/variant ID to update")},
+                                    required=["id"],
+                                ),
+                                "quantity": Schema(type=Type.INTEGER, description="New quantity (0 to remove)"),
+                            },
+                            required=["item", "quantity"],
+                        ),
+                        description="Items to update",
+                    ),
+                },
             ),
         },
-        required=["id", "line_items"],
+        required=["id"],
     ),
+)
+
+_SHIPPING_DESTINATION = Schema(
+    type=Type.OBJECT,
+    description="Shipping destination (schema.org address fields)",
+    properties={
+        "street_address": Schema(type=Type.STRING, description="Street address line 1"),
+        "address_locality": Schema(type=Type.STRING, description="City"),
+        "address_region": Schema(type=Type.STRING, description="State or province"),
+        "postal_code": Schema(type=Type.STRING),
+        "address_country": Schema(type=Type.STRING, description="ISO 3166-1 alpha-2 country code, e.g. US"),
+    },
+    required=["street_address", "address_locality", "address_region", "postal_code", "address_country"],
 )
 
 CREATE_CHECKOUT = types.FunctionDeclaration(
@@ -123,17 +161,20 @@ CREATE_CHECKOUT = types.FunctionDeclaration(
                             "last_name": Schema(type=Type.STRING),
                         },
                     ),
-                    "shipping_address": Schema(
+                    "fulfillment": Schema(
                         type=Type.OBJECT,
                         properties={
-                            "line1": Schema(type=Type.STRING, description="Street address line 1"),
-                            "line2": Schema(type=Type.STRING, description="Apt, suite, etc. (optional)"),
-                            "city": Schema(type=Type.STRING),
-                            "state": Schema(type=Type.STRING, description="State or province"),
-                            "postal_code": Schema(type=Type.STRING),
-                            "country": Schema(type=Type.STRING, description="ISO 3166-1 alpha-2 country code, e.g. US"),
+                            "methods": Schema(
+                                type=Type.ARRAY,
+                                items=Schema(
+                                    type=Type.OBJECT,
+                                    properties={
+                                        "type": Schema(type=Type.STRING, description="Fulfillment type, e.g. 'shipping'"),
+                                        "destinations": Schema(type=Type.ARRAY, items=_SHIPPING_DESTINATION),
+                                    },
+                                ),
+                            ),
                         },
-                        required=["line1", "city", "state", "postal_code", "country"],
                     ),
                 },
                 required=["cart_id"],
@@ -147,7 +188,7 @@ UPDATE_CHECKOUT = types.FunctionDeclaration(
     name="update_checkout",
     description=(
         "Update buyer info and/or shipping address on a checkout. "
-        "When both buyer.email and a complete shipping_address are present, "
+        "When both buyer.email and a complete fulfillment destination are present, "
         "status becomes ready_for_complete and payment can be requested."
     ),
     parameters=Schema(
@@ -165,17 +206,20 @@ UPDATE_CHECKOUT = types.FunctionDeclaration(
                             "last_name": Schema(type=Type.STRING),
                         },
                     ),
-                    "shipping_address": Schema(
+                    "fulfillment": Schema(
                         type=Type.OBJECT,
                         properties={
-                            "line1": Schema(type=Type.STRING),
-                            "line2": Schema(type=Type.STRING),
-                            "city": Schema(type=Type.STRING),
-                            "state": Schema(type=Type.STRING),
-                            "postal_code": Schema(type=Type.STRING),
-                            "country": Schema(type=Type.STRING),
+                            "methods": Schema(
+                                type=Type.ARRAY,
+                                items=Schema(
+                                    type=Type.OBJECT,
+                                    properties={
+                                        "type": Schema(type=Type.STRING, description="Fulfillment type, e.g. 'shipping'"),
+                                        "destinations": Schema(type=Type.ARRAY, items=_SHIPPING_DESTINATION),
+                                    },
+                                ),
+                            ),
                         },
-                        required=["line1", "city", "state", "postal_code", "country"],
                     ),
                 },
             ),

@@ -35,33 +35,51 @@ async def confirm_payment(body: PaymentConfirmRequest):
                 {"id": body.checkoutId},
             )
 
-            checkout = result.get("checkout", {})
-            order = result.get("order", {})
+            # Support both spec (flat) and ucpAdaptor (nested under "checkout"/"order" keys).
+            nested_checkout = result.get("checkout", {})
+            nested_order = result.get("order", {})
 
-            if checkout.get("status") == "completed":
+            # Status: nested first (ucpAdaptor), then top-level (spec)
+            status = nested_checkout.get("status") or result.get("status")
+            if status == "completed":
                 state.checkout_status = "completed"
 
-            # Extract order ID from the order object (spec: order is in response when completed)
+            # Extract order ID
             order_id = (
-                order.get("id")
-                or checkout.get("order_id")
-                or checkout.get("orderId")
+                nested_order.get("id")
+                or result.get("order_id")
+                or nested_checkout.get("order_id")
+                or nested_checkout.get("orderId")
                 or "N/A"
             )
 
-            # Total from order or checkout totals (spec: array of {type, amount})
             def _find_total(totals):
                 if isinstance(totals, list):
                     return next((t for t in totals if t.get("type") == "total"), {})
-                elif isinstance(totals, dict):
+                if isinstance(totals, dict):
                     return totals.get("total") or {}
                 return {}
 
-            total_obj = _find_total(order.get("totals", [])) or _find_total(checkout.get("totals", []))
+            # Try spec top-level totals, then nested order/checkout totals
+            total_obj = (
+                _find_total(result.get("totals", []))
+                or _find_total(nested_order.get("totals", []))
+                or _find_total(nested_checkout.get("totals", []))
+            )
             total_amount = total_obj.get("amount") or state.checkout_total_minor or 0
-            total_currency = order.get("currency") or checkout.get("currency") or state.checkout_currency or "USD"
+            total_currency = (
+                result.get("currency")
+                or nested_order.get("currency")
+                or nested_checkout.get("currency")
+                or state.checkout_currency
+                or "USD"
+            )
 
-            if checkout.get("status") == "completed":
+            # Use the resolved nested objects for downstream normalization
+            checkout = nested_checkout
+            order = nested_order
+
+            if status == "completed":
                 total_display = f"${total_amount / 100:.2f} {total_currency}"
                 state.history.append({
                     "role": "model",
@@ -73,6 +91,7 @@ async def confirm_payment(body: PaymentConfirmRequest):
                 **result,
                 "checkout": {
                     **checkout,
+                    "status": status,
                     "orderId": order_id,
                     "total": {"amount": total_amount, "currency": total_currency},
                 },
