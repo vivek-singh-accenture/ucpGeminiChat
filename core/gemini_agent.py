@@ -116,34 +116,52 @@ def _build_genai_config(merchant_tools: list[dict], has_merchant: bool) -> types
     )
 
 
-def _update_state(state: ConversationState, tool_name: str, result: dict) -> None:
-    checkout = result.get("checkout", {})
-    cart = result.get("cart", {})
+_CART_TOOLS = {"create_cart", "get_cart", "update_cart", "cancel_cart"}
+_CHECKOUT_TOOLS = {"create_checkout", "get_checkout", "update_checkout", "complete_checkout", "cancel_checkout"}
 
-    # Support both "id" (spec) and legacy "cart_id"/"checkout_id" field names
-    cart_id = cart.get("id") or cart.get("cart_id")
-    if cart_id:
-        state.cart_id = cart_id
 
-    checkout_id = checkout.get("id") or checkout.get("checkout_id")
-    if checkout_id:
-        state.checkout_id = checkout_id
-
-    if checkout.get("status"):
-        state.checkout_status = checkout["status"]
-
-    # Amounts are in checkout.totals (spec: array of {type, amount})
-    totals = checkout.get("totals", [])
+def _extract_totals(totals) -> dict:
+    """Return the 'total' entry from a spec array or legacy dict of totals."""
     if isinstance(totals, list):
-        total_obj = next((t for t in totals if t.get("type") == "total"), {})
+        return next((t for t in totals if t.get("type") == "total"), {})
+    if isinstance(totals, dict):
+        return totals.get("total") or {}
+    return {}
+
+
+def _update_state(state: ConversationState, tool_name: str, result: dict) -> None:
+    # Support both spec (flat) and ucpAdaptor (nested under "cart"/"checkout" key).
+    # Try nested first so ucpAdaptor keeps working; fall back to top-level for spec servers.
+    nested_cart = result.get("cart", {})
+    nested_checkout = result.get("checkout", {})
+
+    if tool_name in _CART_TOOLS:
+        cart_id = nested_cart.get("id") or nested_cart.get("cart_id") or result.get("id")
+        if cart_id:
+            state.cart_id = cart_id
+
+    if tool_name in _CHECKOUT_TOOLS:
+        checkout_id = (
+            nested_checkout.get("id")
+            or nested_checkout.get("checkout_id")
+            or result.get("id")
+        )
+        if checkout_id:
+            state.checkout_id = checkout_id
+
+        status = nested_checkout.get("status") or result.get("status")
+        if status:
+            state.checkout_status = status
+
+        # Amounts in checkout.totals (spec: array of {type, amount})
+        totals = nested_checkout.get("totals") or result.get("totals", [])
+        total_obj = _extract_totals(totals)
         if total_obj.get("amount") is not None:
             state.checkout_total_minor = total_obj["amount"]
-    elif isinstance(totals, dict):
-        total_obj = totals.get("total", {})
-        if total_obj.get("amount") is not None:
-            state.checkout_total_minor = total_obj["amount"]
-    if checkout.get("currency"):
-        state.checkout_currency = checkout["currency"]
+
+        currency = nested_checkout.get("currency") or result.get("currency")
+        if currency:
+            state.checkout_currency = currency
 
 
 async def run_turn(state: ConversationState, user_message: str) -> AsyncGenerator[str, None]:

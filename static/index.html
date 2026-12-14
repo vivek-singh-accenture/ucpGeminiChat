@@ -641,7 +641,17 @@
 </div>
 
 <script>
-  const conversationId = crypto.randomUUID();
+  // crypto.randomUUID is only available in secure contexts (HTTPS/localhost),
+  // so fall back to getRandomValues when served over plain HTTP (e.g. 0.0.0.0).
+  function uuidv4() {
+    if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+    const b = crypto.getRandomValues(new Uint8Array(16));
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    const h = Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+  }
+  const conversationId = uuidv4();
   let merchantUrl = null;
   let isStreaming = false;
 
@@ -799,20 +809,30 @@
       suppressText = true;
     }
 
-    // Update cart summary on any cart or checkout tool result
-    const cart = result.cart || {};
-    const checkout = result.checkout || {};
+    // Update cart summary on any cart or checkout tool result.
+    // Support both spec (flat: result.id, result.line_items) and ucpAdaptor (nested: result.cart/result.checkout).
+    const CART_TOOLS = ['create_cart', 'get_cart', 'update_cart', 'cancel_cart'];
+    const CHECKOUT_TOOLS = ['create_checkout', 'get_checkout', 'update_checkout'];
+    const nestedCart = result.cart || {};
+    const nestedCheckout = result.checkout || {};
 
-    if (cart.id || cart.items || cart.lines || cart.line_items) {
-      cartState.rawCart = cart;
-      const items = cart.items || cart.lines || cart.line_items || [];
-      if (items.length > 0) renderCartSummary();
+    if (CART_TOOLS.includes(data.name)) {
+      // Prefer nested (ucpAdaptor), fall back to flat (spec)
+      const cart = (nestedCart.id || nestedCart.line_items) ? nestedCart : (result.id ? result : nestedCart);
+      if (cart.id || cart.items || cart.lines || cart.line_items) {
+        cartState.rawCart = cart;
+        const items = cart.items || cart.lines || cart.line_items || [];
+        if (items.length > 0) renderCartSummary();
+      }
     }
 
-    if (checkout.id) {
-      cartState.checkoutId = checkout.id;
-      cartState.rawCheckout = checkout;
-      if (cartCard) renderCartSummary();
+    if (CHECKOUT_TOOLS.includes(data.name)) {
+      const checkout = nestedCheckout.id ? nestedCheckout : (result.id ? result : nestedCheckout);
+      if (checkout.id) {
+        cartState.checkoutId = checkout.id;
+        cartState.rawCheckout = checkout;
+        if (cartCard) renderCartSummary();
+      }
     }
   }
 
@@ -927,8 +947,8 @@
   // ── Color variant helpers ────────────────────────────────────────────────────
 
   function extractColor(p) {
-    const desc = (p.description || '').trim();
-    const name = (p.name || '').trim();
+    const desc = (typeof p.description === 'string' ? p.description : (p.description && p.description.plain) || '').trim();
+    const name = (p.name || p.title || '').trim();
     // Color is appended after the last ", " e.g. "Galaxy S25 FE 256GB (Unlocked), Navy"
     if (desc.startsWith(name)) {
       const suffix = desc.slice(name.length).replace(/^,\s*/, '').trim();
@@ -943,7 +963,7 @@
     // Group products by name; return groups where >1 share a name
     const groups = {};
     for (const p of products) {
-      const key = (p.name || '').trim();
+      const key = (p.name || p.title || '').trim();
       if (!groups[key]) groups[key] = [];
       groups[key].push(p);
     }
@@ -966,7 +986,8 @@
     document.body.appendChild(overlay);
   }
 
-  function buildColorTile(p, colorName) {
+  function buildColorTile(raw, colorName) {
+    const p = normalizeProduct(raw);
     const tile = document.createElement('div');
     tile.className = 'color-tile';
     const imgUrl = getProductImage(p);
@@ -1044,7 +1065,18 @@
     wrapper.appendChild(section);
   }
 
-  function buildProductCard(p) {
+  function normalizeProduct(p) {
+    // Normalize spec field names (title, description.plain) to legacy names (name, description string)
+    const norm = Object.assign({}, p);
+    if (!norm.name && norm.title) norm.name = norm.title;
+    if (norm.description && typeof norm.description === 'object') {
+      norm.description = norm.description.plain || norm.description.html || JSON.stringify(norm.description);
+    }
+    return norm;
+  }
+
+  function buildProductCard(raw) {
+    const p = normalizeProduct(raw);
     const price = getProductPrice(p);
     const card = document.createElement('div');
     card.className = 'product-card';
@@ -1348,10 +1380,21 @@
   function getProductPrice(p) {
     // Plain minor units field
     if (typeof p.priceMinorUnits === 'number') return '$' + (p.priceMinorUnits / 100).toFixed(2);
+    // Spec: price_range.min.amount (integer minor units)
+    if (p.price_range && p.price_range.min) {
+      const minAmt = p.price_range.min.amount;
+      if (minAmt != null) {
+        const maxAmt = p.price_range.max && p.price_range.max.amount;
+        const currency = p.price_range.min.currency || 'USD';
+        const minDisplay = '$' + (minAmt / 100).toFixed(2);
+        if (maxAmt != null && maxAmt !== minAmt) return minDisplay + ' – $' + (maxAmt / 100).toFixed(2) + ' ' + currency;
+        return minDisplay + ' ' + currency;
+      }
+    }
     // Plain number/string field
     if (typeof p.price === 'number') return '$' + p.price.toFixed(2);
     if (typeof p.price === 'string' && !isNaN(parseFloat(p.price))) return '$' + parseFloat(p.price).toFixed(2);
-    // Price object
+    // Price object {amount, currency} — spec variant price
     if (p.price && typeof p.price === 'object') {
       const raw = p.price.amount ?? p.price.value ?? p.price.regular ?? p.price.current;
       if (raw != null) {
